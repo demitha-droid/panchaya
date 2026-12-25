@@ -14,36 +14,44 @@ android {
         applicationId = "org.jethavanarama.dhammasermons"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.9.1"
+        versionCode = 18
+        versionName = "1.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseKeystore = file("panchaya-release-key.jks")
     signingConfigs {
-        create("release") {
-            storeFile = file("panchaya-release-key.jks")
-            storePassword = "panchayadhamma"
-            keyAlias = "panchaya"
-            keyPassword = "panchayadhamma"
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
-            enableV4Signing = true
+        if (releaseKeystore.exists()) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = "panchayadhamma"
+                keyAlias = "panchaya"
+                keyPassword = "panchayadhamma"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
+            }
         }
     }
 
     buildTypes {
+        val activeSigningConfig = if (releaseKeystore.exists()) {
+            signingConfigs.getByName("release")
+        } else {
+            signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = activeSigningConfig
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
         debug {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = activeSigningConfig
         }
     }
 

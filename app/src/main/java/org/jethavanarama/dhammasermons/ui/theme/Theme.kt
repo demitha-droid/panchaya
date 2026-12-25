@@ -19,13 +19,13 @@ fun DhammaSermonsTheme(
     content: @Composable () -> Unit
 ) {
     val isSystemDark = isSystemInDarkTheme()
-    val isDark = when (themeMode) {
-        ThemeMode.LIGHT_KYOTO -> false
-        ThemeMode.DARK_OBSIDIAN -> true
-        ThemeMode.SYSTEM -> isSystemDark
+    val appColors = when (themeMode) {
+        ThemeMode.LIGHT_KYOTO -> KyotoAppColors
+        ThemeMode.DARK_OBSIDIAN -> ObsidianAppColors
+        ThemeMode.RED_RUBY -> RubyRedAppColors
+        ThemeMode.SYSTEM -> if (isSystemDark) ObsidianAppColors else KyotoAppColors
     }
-
-    val appColors = if (isDark) ObsidianAppColors else KyotoAppColors
+    val isDark = appColors.isDark
 
     val colorScheme = if (isDark) {
         darkColorScheme(

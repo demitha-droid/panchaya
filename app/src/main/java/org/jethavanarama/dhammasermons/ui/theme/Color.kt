@@ -70,6 +70,28 @@ val ObsidianAppColors = AppColors(
     isDark = true
 )
 
+// Sacred Ruby & Deep Crimson (Velvet Dark Wine + Luminous Ruby Red)
+val RubyRedAppColors = AppColors(
+    background = Color(0xFF0F0405),       // Deep velvet crimson-black void
+    surface = Color(0xFF1B0709),          // Dark wine obsidian surface
+    surfaceCard = Color(0xFF260B0E),      // Translucent deep ruby acrylic card
+    surfaceHighlight = Color(0xFF3D1115), // Glowing crimson card highlight
+    border = Color(0x40EF4444),           // Luminous ruby red hairline border (25% alpha)
+    borderSubtle = Color(0x1CEF4444),     // Subtle crimson hairline border (11% alpha)
+    primary = Color(0xFFEF4444),          // Radiant Sacred Ruby Red
+    secondary = Color(0xFFF87171),        // Warm Rose Crimson Accent
+    saffronGold = Color(0xFFF43F5E),      // Rose-Ruby Gold Accent
+    saffronLight = Color(0xFFFECDD3),     // Delicate Warm Rose Glow
+    saffronDark = Color(0xFF991B1B),      // Deep Velvet Maroon Earth
+    textPrimary = Color(0xFFFFF1F2),      // Pristine Rose-Ivory Silk Text
+    textSecondary = Color(0xFFE2C4C7),    // Soft Rose-Grey Silk
+    textMuted = Color(0xFF9E7E82),        // Muted Ruby Ash
+    sageLotus = Color(0xFFFB7185),        // Crimson Lotus Bloom
+    accentPahuraRed = Color(0xFFFF334B),  // Vibrant Scarlet Accent
+    accentOfflineGreen = Color(0xFF10B981), // Emerald Offline Indicator
+    isDark = true
+)
+
 val LocalAppColors = staticCompositionLocalOf { KyotoAppColors }
 
 val BackgroundDark: Color

@@ -183,7 +183,14 @@ fun SettingsSheet(
                         val (modeTitle, modeSub) = when (mode) {
                             ThemeMode.LIGHT_KYOTO -> str.themeKyoto to str.themeKyotoSub
                             ThemeMode.DARK_OBSIDIAN -> str.themeObsidian to str.themeObsidianSub
+                            ThemeMode.RED_RUBY -> str.themeRuby to str.themeRubySub
                             ThemeMode.SYSTEM -> str.themeSystem to str.themeSystemSub
+                        }
+                        val themeColorDot = when (mode) {
+                            ThemeMode.LIGHT_KYOTO -> androidx.compose.ui.graphics.Color(0xFFC86A32)
+                            ThemeMode.DARK_OBSIDIAN -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                            ThemeMode.RED_RUBY -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                            ThemeMode.SYSTEM -> TextSecondary
                         }
                         Row(
                             modifier = Modifier
@@ -203,7 +210,16 @@ fun SettingsSheet(
                                 )
                             )
 
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(themeColorDot)
+                            )
+
+                            Spacer(modifier = Modifier.width(10.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

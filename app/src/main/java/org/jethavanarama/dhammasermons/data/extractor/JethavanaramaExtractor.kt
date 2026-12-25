@@ -1,11 +1,13 @@
 package org.jethavanarama.dhammasermons.data.extractor
 
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
-import org.jsoup.nodes.Element
 import org.jethavanarama.dhammasermons.data.model.Language
 import org.jethavanarama.dhammasermons.data.model.PaginatedSermons
 import org.jethavanarama.dhammasermons.data.model.Sermon
@@ -24,8 +26,18 @@ class JethavanaramaExtractor(
 ) {
 
     private val baseUrl = "https://www.jethavanarama.org"
+    private val defaultBannerUrl = "https://cdn.jethavanarama.org/jvmedia/uploads/sermons_banner_bf18dcdb9c.webp"
     private val resolvedCache = ConcurrentHashMap<String, Sermon>()
     val durationCache = ConcurrentHashMap<String, Long>()
+
+    private data class CachedFeed(
+        val sermons: List<Sermon>,
+        val fetchedAtMs: Long
+    )
+
+    private val feedCache = ConcurrentHashMap<Language, CachedFeed>()
+    private val feedMutex = Mutex()
+    private val cacheTtlMs = 10 * 60 * 1000L
 
     val defaultCategories = listOf(
         SermonCategory("all", "සියලු දේශනා (All)", "/sermons/sinhala", ""),
@@ -38,49 +50,62 @@ class JethavanaramaExtractor(
         SermonCategory("bawana-wadasatahana", "භාවනා වැඩසටහන", "/sermons/sinhala/category/bawana-wadasatahana", "https://as-prod-jethavanarama-deezdkghfmfygade.southeastasia-01.azurewebsites.net/media/g2dgiumd/bawanawa.webp"),
         SermonCategory("aarya-mithree-bawabawa", "ආර්ය මෛත්‍රී භාවනාව", "/sermons/sinhala/category/aarya-mithree-bawabawa", "https://as-prod-jethavanarama-deezdkghfmfygade.southeastasia-01.azurewebsites.net/media/cnpjmae3/arya.webp"),
         SermonCategory("prayogika-niwan-maga", "ප්‍රායෝගික නිවන් මග", "/sermons/sinhala/category/prayogika-niwan-maga", "https://as-prod-jethavanarama-deezdkghfmfygade.southeastasia-01.azurewebsites.net/media/q2bnwmvh/prayogika-niwan-maga.webp"),
-        SermonCategory("theropadeshaya", "ථේරෝපදේශය", "/sermons/sinhala/category/theropadeshaya", "https://as-prod-jethavanarama-deezdkghfmfygade.southeastasia-01.azurewebsites.net/media/rqehnz2j/theropadeshaya.webp")
+        SermonCategory("theropadeshaya", "ථේරෝපදේශය", "/sermons/sinhala/category/theropadeshaya", "https://as-prod-jethavanarama-deezdkghfmfygade.southeastasia-01.azurewebsites.net/media/rqehnz2j/theropadeshaya.webp"),
+        SermonCategory("preaching-at-aramaya", "Dhamma Talk", "/sermons/sinhala/category/preaching-at-aramaya", defaultBannerUrl)
     )
 
     val theros = listOf(
-        Thero("1584", "ගුරු ස්වාමීන් වහන්සේ"),
-        Thero("1583", "පූජ්‍ය බත්තරමුල්ලේ අමාදස්සන හිමි"),
-        Thero("1585", "පූජ්‍ය දොඩංගොඩ ධම්ම ජීව හිමි"),
-        Thero("1586", "පූජ්‍ය පොල්ගහවෙල වොස්සග්ගධම්ම හිමි"),
-        Thero("1587", "පූජ්‍ය මහරගම මෙත්තාරාම හිමි"),
-        Thero("1588", "පූජ්‍ය අරකාවිල දූතානන්ද හිමි"),
-        Thero("1597", "පූජ්‍ය ගංගොඩවිල ධාරණධම්ම හිමි"),
-        Thero("1598", "පූජ්‍ය මොරගොල්ලේ ඉන්දසුමන හිමි")
+        Thero("j5ldinjpsp1pfkebuwp6e71v", "ගුරු ස්වාමීන් වහන්සේ"),
+        Thero("ak2ltetdakdk8jrihoskmnzw", "පූජ්‍ය බත්තරමුල්ලේ අමාදස්සන හිමි"),
+        Thero("bcslnhh5nkfyts90qdcgi018", "පූජ්‍ය දොඩංගොඩ ධම්ම ජීව හිමි"),
+        Thero("qdbvdfn7sj6wcbb64u13n1rc", "පූජ්‍ය පොල්ගහවෙල වොස්සග්ගධම්ම හිමි"),
+        Thero("jvi05ocojvpf6vzsojpe7zea", "පූජ්‍ය මහරගම මෙත්තාරාම හිමි"),
+        Thero("mpas1puyw0x43rt0jagfb3ua", "පූජ්‍ය අරකාවිල දූතානන්ද හිමි"),
+        Thero("j76q87wj7mzm835tvdcqnn4p", "පූජ්‍ය ගංගොඩවිල ධාරණධම්ම හිමි"),
+        Thero("lgub5u3mhrj01ld4f9okvl0a", "පූජ්‍ය මොරගොල්ලේ ඉන්දසුමන හිමි")
     )
+
+    private val legacyTheroIdMap = mapOf(
+        "1584" to "j5ldinjpsp1pfkebuwp6e71v",
+        "1583" to "ak2ltetdakdk8jrihoskmnzw",
+        "1585" to "bcslnhh5nkfyts90qdcgi018",
+        "1586" to "qdbvdfn7sj6wcbb64u13n1rc",
+        "1587" to "jvi05ocojvpf6vzsojpe7zea",
+        "1588" to "mpas1puyw0x43rt0jagfb3ua",
+        "1597" to "j76q87wj7mzm835tvdcqnn4p",
+        "1598" to "lgub5u3mhrj01ld4f9okvl0a"
+    )
+
+    private val theroSpeakerKeys = ConcurrentHashMap<String, String>()
+
+    fun clearCache() {
+        feedCache.clear()
+    }
 
     suspend fun fetchCategorySermons(
         categorySlugOrPath: String,
         page: Int = 1,
         language: Language = Language.SINHALA
     ): PaginatedSermons = withContext(Dispatchers.IO) {
-        val cleanSlug = categorySlugOrPath.removePrefix("/sermons/sinhala/category/").removePrefix("/sermons/sinhala/").removePrefix("/")
+        val cleanSlug = categorySlugOrPath
+            .removePrefix("/sermons/sinhala/category/")
+            .removePrefix("/sermons/sinhala/")
+            .removePrefix("/")
+            .trim()
 
-        val url = if (cleanSlug == "all" || cleanSlug.isBlank() || cleanSlug == "sermons") {
-            "$baseUrl/sermons/${language.code}/search?query=&thero=&category=&page=$page"
-        } else if (page > 1) {
-            "$baseUrl/sermons/${language.code}/category/$cleanSlug?page=$page"
+        val effectiveCategory = if (cleanSlug == "all" || cleanSlug.isBlank() || cleanSlug == "sermons") {
+            ""
         } else {
-            "$baseUrl/sermons/${language.code}/category/$cleanSlug"
+            cleanSlug
         }
 
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .build()
-
-        try {
-            val response = client.newCall(request).execute()
-            val html = response.body?.string().orEmpty()
-            parsePaginatedHtml(html, page, language)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            PaginatedSermons(emptyList(), page, 1, false, false)
+        val allSermons = loadLanguageFeed(language)
+        val filtered = if (effectiveCategory.isEmpty()) {
+            allSermons
+        } else {
+            allSermons.filter { it.category.equals(effectiveCategory, ignoreCase = true) }
         }
+        paginateSermons(filtered, page)
     }
 
     suspend fun fetchLatestSermons(language: Language = Language.SINHALA): List<Sermon> = withContext(Dispatchers.IO) {
@@ -94,64 +119,112 @@ class JethavanaramaExtractor(
         page: Int = 1,
         language: Language = Language.SINHALA
     ): PaginatedSermons = withContext(Dispatchers.IO) {
-        val effectiveCat = if (categoryId == "all" || categoryId == "/sermons/sinhala") "" else categoryId
-        val url = "$baseUrl/sermons/${language.code}/search?query=${query}&thero=${theroId}&category=${effectiveCat}&page=${page}"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .build()
+        val effectiveCat = if (categoryId == "all" || categoryId == "/sermons/sinhala") "" else categoryId.trim()
+        val effectiveTheroKey = resolveSpeakerKey(theroId.trim())
+        val trimmedQuery = query.trim()
 
-        try {
-            val response = client.newCall(request).execute()
-            val html = response.body?.string().orEmpty()
-            parsePaginatedHtml(html, page, language)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            PaginatedSermons(emptyList(), page, 1, false, false)
+        val allSermons = loadLanguageFeed(language)
+        val filtered = allSermons.filter { sermon ->
+            val catMatch = effectiveCat.isEmpty() || sermon.category.equals(effectiveCat, ignoreCase = true)
+            val theroMatch = effectiveTheroKey.isEmpty() ||
+                theroSpeakerKeys[sermon.id] == effectiveTheroKey ||
+                sermon.thero.contains(effectiveTheroKey, ignoreCase = true)
+            val queryMatch = trimmedQuery.isEmpty() ||
+                sermon.title.contains(trimmedQuery, ignoreCase = true) ||
+                sermon.thero.contains(trimmedQuery, ignoreCase = true)
+            catMatch && theroMatch && queryMatch
+        }
+        paginateSermons(filtered, page)
+    }
+
+    private suspend fun loadLanguageFeed(language: Language, forceRefresh: Boolean = false): List<Sermon> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            feedCache[language]?.let { cached ->
+                if (now - cached.fetchedAtMs < cacheTtlMs && cached.sermons.isNotEmpty()) {
+                    return cached.sermons
+                }
+            }
+        }
+
+        return feedMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            if (!forceRefresh) {
+                feedCache[language]?.let { cached ->
+                    if (recheckNow - cached.fetchedAtMs < cacheTtlMs && cached.sermons.isNotEmpty()) {
+                        return@withLock cached.sermons
+                    }
+                }
+            }
+
+            val url = "$baseUrl/sermons/${language.code}"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .build()
+
+            try {
+                val response = client.newCall(request).execute()
+                if (!response.isSuccessful) {
+                    return@withLock feedCache[language]?.sermons ?: emptyList()
+                }
+                val html = response.body?.string().orEmpty()
+                val parsed = parseFeedFromHtml(html, language)
+                if (parsed.isNotEmpty()) {
+                    feedCache[language] = CachedFeed(parsed, System.currentTimeMillis())
+                }
+                parsed
+            } catch (e: Exception) {
+                e.printStackTrace()
+                feedCache[language]?.sermons ?: emptyList()
+            }
         }
     }
 
-    private fun parsePaginatedHtml(html: String, page: Int, language: Language): PaginatedSermons {
+    private fun parseFeedFromHtml(html: String, language: Language): List<Sermon> {
         val doc = Jsoup.parse(html)
+        val container = doc.selectFirst(".sermons-feed-container[data-sermons]")
+        val rawJson = container?.attr("data-sermons")?.trim()
+
+        if (!rawJson.isNullOrEmpty()) {
+            val jsonParsed = parseSermonsJson(rawJson, language)
+            if (jsonParsed.isNotEmpty()) {
+                return jsonParsed
+            }
+        }
+
+        // Fallback: parse rendered <article class="sermon-feed-card"> elements
         val sermonItems = mutableListOf<Sermon>()
+        val seenIds = HashSet<String>()
+        val cards = doc.select("article.sermon-feed-card")
+        for (card in cards) {
+            val linkEl = card.selectFirst("a[href^=/sermons/]") ?: continue
+            val href = linkEl.attr("href").trim()
+            if (href.isBlank() || !seenIds.add(href)) continue
 
-        // 1. Process by .card containers first to accurately capture image and link pairs
-        val cardElements = doc.select(".card")
-        val seenUrls = HashSet<String>()
+            val title = card.attr("data-title").trim()
+                .ifBlank { card.selectFirst(".sermon-feed-card__title")?.text()?.trim().orEmpty() }
+            if (title.isBlank()) continue
 
-        for (card in cardElements) {
-            val linkEl = card.selectFirst("a[href*=/sermons/${language.code}/]") ?: continue
-            val href = linkEl.attr("href")
-            if (!href.matches(".*/\\d+$".toRegex()) || seenUrls.contains(href)) continue
-            seenUrls.add(href)
-
-            val titleEl = card.selectFirst("h3, h4, h5, .title, .sermon-title, a.stretched-link, p.font-bold")
-            val title = titleEl?.text()?.trim() ?: linkEl.text().trim()
-            if (title.isBlank() || title.length < 2) continue
-
-            val theroEl = card.selectFirst(".thero, .speaker, .author, p.text-muted, div.text-muted:not(.fs-6)")
-            val thero = theroEl?.text()?.trim() ?: "ජෙතවනාරාම ස්වාමීන් වහන්සේ"
-
-            val imgEl = card.selectFirst("img")
-            var rawThumb = imgEl?.attr("src")?.trim()
-
-            // Filter out placeholder / logo images
-            if (rawThumb != null && (rawThumb.contains("elementor-placeholder-image") || rawThumb.contains("/logo.") || rawThumb.endsWith("logo.png"))) {
-                rawThumb = null
+            val category = card.attr("data-category").trim().ifBlank { null }
+            val speakerKey = card.attr("data-speaker-key").trim()
+            val rawSpeaker = card.attr("data-speaker").trim()
+                .ifBlank { card.selectFirst(".sermon-feed-card__speaker")?.text()?.removePrefix("👤")?.trim().orEmpty() }
+            val thero = resolveTheroDisplayName(speakerKey, rawSpeaker)
+            if (speakerKey.isNotBlank()) {
+                theroSpeakerKeys[href] = speakerKey
             }
 
-            // Extract YouTube video ID if image is from img.youtube.com or ytimg.com
-            val youtubeId = extractYouTubeId(rawThumb)
-            if (youtubeId != null) {
-                rawThumb = "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg"
-            } else if (!rawThumb.isNullOrBlank() && !rawThumb.startsWith("http")) {
-                rawThumb = "$baseUrl$rawThumb"
-            }
+            val imgSrc = card.selectFirst("img")?.attr("src")?.trim()
+            val youtubeId = extractYouTubeId(imgSrc)
+            val thumb = resolveThumbnailUrl(youtubeId, imgSrc, category)
 
-            val dateEl = card.selectFirst(".date, time, span.text-xs, .fs-6.sinhala")
-            val date = dateEl?.text()?.replace(".*\\b(\\d{2}-\\d{2}-\\d{4})\\b.*".toRegex(), "$1")?.trim()
-            val cachedDur = durationCache[youtubeId ?: href] ?: 0L
+            val downloadHref = card.selectFirst("a.download-btn[href]")?.attr("href")?.trim()
+            val audioUrl = downloadHref?.takeIf { isValidAudioFileUrl(it) }
+
+            val dateTag = card.selectFirst(".date-tag")?.text()?.replace("📅", "")?.trim()
+                ?: card.attr("data-date").trim().ifBlank { null }
 
             sermonItems.add(
                 Sermon(
@@ -159,93 +232,144 @@ class JethavanaramaExtractor(
                     title = title,
                     thero = thero,
                     source = SermonSource.JETHAVANARAMA,
+                    audioUrl = audioUrl,
                     youtubeVideoId = youtubeId,
-                    audioUrl = null,
-                    thumbnailUrl = rawThumb,
-                    durationSeconds = cachedDur,
-                    date = date,
+                    thumbnailUrl = thumb,
+                    durationSeconds = durationCache[youtubeId ?: href] ?: 0L,
+                    date = dateTag,
+                    category = category,
                     language = language
                 )
             )
         }
+        return sermonItems
+    }
 
-        // Fallback if cards were not selected
-        if (sermonItems.isEmpty()) {
-            val linkElements = doc.select("a[href*=/sermons/${language.code}/]")
-            for (el in linkElements) {
-                val href = el.attr("href")
-                if (!href.matches(".*/\\d+$".toRegex()) || seenUrls.contains(href)) continue
-                seenUrls.add(href)
+    private fun parseSermonsJson(rawJson: String, language: Language): List<Sermon> {
+        val sermonItems = mutableListOf<Sermon>()
+        val seenIds = HashSet<String>()
 
-                val title = el.text().trim()
-                if (title.isBlank() || title.length < 2) continue
+        try {
+            val root = JsonParser.parseString(rawJson)
+            if (!root.isJsonArray) return emptyList()
 
-                val parentCard = el.parents().firstOrNull { it.hasClass("card") || it.tagName() == "article" }
-                val imgEl = parentCard?.selectFirst("img") ?: el.selectFirst("img")
-                var rawThumb = imgEl?.attr("src")?.trim()
+            for (el in root.asJsonArray) {
+                if (!el.isJsonObject) continue
+                val obj = el.asJsonObject
 
-                if (rawThumb != null && (rawThumb.contains("elementor-placeholder-image") || rawThumb.contains("/logo.") || rawThumb.endsWith("logo.png"))) {
-                    rawThumb = null
+                val documentId = obj.get("documentId")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                if (documentId.isBlank()) continue
+                val id = "/sermons/$documentId"
+                if (!seenIds.add(id)) continue
+
+                val title = obj.get("title")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                if (title.isBlank()) continue
+
+                val category = obj.get("category")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                val speakerKey = obj.get("speakerKey")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                val rawSpeaker = obj.get("speaker")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                val thero = resolveTheroDisplayName(speakerKey, rawSpeaker)
+                if (speakerKey.isNotBlank()) {
+                    theroSpeakerKeys[id] = speakerKey
                 }
 
-                val youtubeId = extractYouTubeId(rawThumb)
-                if (youtubeId != null) {
-                    rawThumb = "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg"
-                } else if (!rawThumb.isNullOrBlank() && !rawThumb.startsWith("http")) {
-                    rawThumb = "$baseUrl$rawThumb"
+                val rawYoutubeId = obj.get("youtubeId")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                val youtubeId = if (!rawYoutubeId.isNullOrBlank()) {
+                    extractYouTubeId(rawYoutubeId) ?: rawYoutubeId.takeIf { it.length == 11 }
+                } else {
+                    null
                 }
 
-                val cachedDur = durationCache[youtubeId ?: href] ?: 0L
+                val rawAudioUrl = obj.get("audioUrl")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                val audioUrl = rawAudioUrl?.takeIf { isValidAudioFileUrl(it) }
+
+                val date = obj.get("date")?.takeIf { !it.isJsonNull }?.asString?.trim()?.ifBlank { null }
+                val thumb = resolveThumbnailUrl(youtubeId, null, category)
+                val cachedDur = durationCache[youtubeId ?: id] ?: 0L
 
                 sermonItems.add(
                     Sermon(
-                        id = href,
+                        id = id,
                         title = title,
-                        thero = "ජෙතවනාරාම ස්වාමීන් වහන්සේ",
+                        thero = thero,
                         source = SermonSource.JETHAVANARAMA,
+                        audioUrl = audioUrl,
                         youtubeVideoId = youtubeId,
-                        audioUrl = null,
-                        thumbnailUrl = rawThumb,
+                        thumbnailUrl = thumb,
                         durationSeconds = cachedDur,
-                        date = null,
+                        date = date,
+                        category = category,
                         language = language
                     )
                 )
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
 
-        // Pagination calculation
-        var totalPages = page
-        val pageLinks = doc.select("a[href*='page='], ul.pagination a, nav a")
-        for (pl in pageLinks) {
-            val pText = pl.text().trim()
-            pText.toIntOrNull()?.let { pNum ->
-                if (pNum > totalPages) totalPages = pNum
-            }
-            val href = pl.attr("href")
-            val pageParam = href.substringAfter("page=", "").substringBefore("&").toIntOrNull()
-            if (pageParam != null && pageParam > totalPages) {
-                totalPages = pageParam
-            }
-        }
+        return sermonItems
+    }
 
-        val hasNext = totalPages > page || sermonItems.size >= 12
-        if (hasNext && totalPages <= page) {
-            totalPages = page + 1
+    private fun paginateSermons(sermons: List<Sermon>, page: Int, pageSize: Int = DEFAULT_PAGE_SIZE): PaginatedSermons {
+        if (sermons.isEmpty()) {
+            return PaginatedSermons(
+                sermons = emptyList(),
+                currentPage = page,
+                totalPages = 1,
+                hasNextPage = false,
+                hasPreviousPage = page > 1
+            )
         }
-        val hasPrev = page > 1
+        val totalPages = ((sermons.size - 1) / pageSize) + 1
+        val safePage = page.coerceIn(1, totalPages)
+        val fromIndex = (safePage - 1) * pageSize
+        val toIndex = minOf(fromIndex + pageSize, sermons.size)
+        val slice = if (fromIndex < sermons.size) sermons.subList(fromIndex, toIndex) else emptyList()
 
         return PaginatedSermons(
-            sermons = sermonItems,
-            currentPage = page,
+            sermons = slice,
+            currentPage = safePage,
             totalPages = totalPages,
-            hasNextPage = hasNext,
-            hasPreviousPage = hasPrev
+            hasNextPage = safePage < totalPages,
+            hasPreviousPage = safePage > 1
         )
     }
 
+    private fun resolveSpeakerKey(theroId: String): String {
+        if (theroId.isBlank()) return ""
+        return legacyTheroIdMap[theroId] ?: theroId
+    }
+
+    private fun resolveTheroDisplayName(speakerKey: String, rawSpeaker: String): String {
+        theros.firstOrNull { it.id == speakerKey }?.let { return it.name }
+        val normalized = rawSpeaker.replace("පූූ", "පූ").trim()
+        return normalized.ifBlank { "ජෙතවනාරාම ස්වාමීන් වහන්සේ" }
+    }
+
+    private fun resolveThumbnailUrl(youtubeId: String?, rawThumb: String?, categorySlug: String?): String {
+        if (!youtubeId.isNullOrBlank()) {
+            return "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg"
+        }
+        if (!rawThumb.isNullOrBlank() &&
+            !rawThumb.contains("elementor-placeholder-image") &&
+            !rawThumb.contains("/logo.") &&
+            !rawThumb.endsWith("logo.png")
+        ) {
+            return if (rawThumb.startsWith("http")) rawThumb else "$baseUrl$rawThumb"
+        }
+        val catBanner = defaultCategories.firstOrNull { it.id == categorySlug }?.bannerImageUrl
+        return if (!catBanner.isNullOrBlank()) catBanner else defaultBannerUrl
+    }
+
+    private fun isValidAudioFileUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        return AUDIO_EXTENSION_REGEX.containsMatchIn(lower)
+    }
+
     suspend fun resolveSermonAudioUrl(sermon: Sermon): Sermon = withContext(Dispatchers.IO) {
-        if (!sermon.audioUrl.isNullOrBlank()) return@withContext sermon
+        if (isValidAudioFileUrl(sermon.audioUrl)) return@withContext sermon
         resolvedCache[sermon.id]?.let { return@withContext it }
 
         val detailUrl = if (sermon.id.startsWith("http")) sermon.id else "$baseUrl${sermon.id}"
@@ -265,14 +389,17 @@ class JethavanaramaExtractor(
             // 1. Direct <audio source src="..."> or <audio src="...">
             val audioElement = doc.selectFirst("audio source[src], audio[src]")
             if (audioElement != null) {
-                audioUrl = audioElement.attr("src")
+                val candidate = audioElement.attr("src").trim()
+                if (isValidAudioFileUrl(candidate) || candidate.startsWith("/")) {
+                    audioUrl = candidate
+                }
             }
 
             // 2. Direct download mp3 link
             if (audioUrl.isNullOrBlank()) {
                 val mp3Link = doc.selectFirst("a[href*='.mp3'], a[download*='.mp3']")
                 if (mp3Link != null) {
-                    audioUrl = mp3Link.attr("href")
+                    audioUrl = mp3Link.attr("href").trim()
                 }
             }
 
@@ -289,9 +416,12 @@ class JethavanaramaExtractor(
             if (!audioUrl.isNullOrBlank() && !audioUrl.startsWith("http")) {
                 audioUrl = "$baseUrl$audioUrl"
             }
+            if (!isValidAudioFileUrl(audioUrl)) {
+                audioUrl = null
+            }
 
             // 4. YouTube fallback if present on page
-            var youtubeId = extractYouTubeId(sermon.youtubeVideoId)
+            var youtubeId = extractYouTubeId(sermon.youtubeVideoId) ?: sermon.youtubeVideoId?.takeIf { it.length == 11 }
             if (youtubeId.isNullOrBlank()) {
                 val iframe = doc.selectFirst("iframe[src*='youtube.com'], iframe[src*='youtu.be']")
                 if (iframe != null) {
@@ -307,7 +437,7 @@ class JethavanaramaExtractor(
 
             var thumb = sermon.thumbnailUrl
             if (thumb.isNullOrBlank() || thumb.contains("elementor-placeholder-image") || thumb.contains("/logo.") || thumb.endsWith("logo.png")) {
-                thumb = if (!youtubeId.isNullOrBlank()) "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg" else null
+                thumb = resolveThumbnailUrl(youtubeId, null, sermon.category)
             } else {
                 val thumbYtId = extractYouTubeId(thumb)
                 if (thumbYtId != null) {
@@ -369,6 +499,8 @@ class JethavanaramaExtractor(
     }
 
     companion object {
+        private const val DEFAULT_PAGE_SIZE = 20
+        private val AUDIO_EXTENSION_REGEX = Regex("""\.(mp3|m4a|wav|ogg|aac|opus)(\?.*)?$""")
         private val YOUTUBE_ID_REGEX = Regex("""(?:youtube\.com/vi/|ytimg\.com/vi/|/vi/|/embed/|watch\?v=|youtu\.be/)([a-zA-Z0-9_-]{11})""")
 
         fun extractYouTubeId(urlOrText: String?): String? {

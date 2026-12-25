@@ -329,6 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAllFeeds(forceNetworkRefresh: Boolean = false) {
         if (forceNetworkRefresh) {
+            jethavanaramaExtractor.clearCache()
             pahuraExtractor.clearCache()
         }
         loadHomeFeed()
@@ -479,6 +480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshJethavanarama() {
+        jethavanaramaExtractor.clearCache()
         loadJethavanaramaSermons(page = _jethavanaramaPaginated.value.currentPage.coerceAtLeast(1))
     }
 
@@ -536,6 +538,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectLanguage(language: Language) {
         _selectedLanguage.value = language
+        if (language != Language.SINHALA && _selectedCategory.value?.id != "all") {
+            _selectedCategory.value = categories.firstOrNull()
+        }
         loadJethavanaramaSermons(page = 1)
     }
 
